@@ -1,4 +1,5 @@
 #include "PluginParts.hpp"
+#include "OverviewCloseDecision.hpp"
 using namespace PluginDetail;
 
 static std::pair<std::string, std::string> splitOverviewArg(const std::string& arg) {
@@ -246,8 +247,7 @@ SDispatchResult onOverviewDispatcher(std::string arg) {
 
     if (ACTION == "off" || ACTION == "close" || ACTION == "disable") {
         if (TARGET.empty() || TARGET == "all") {
-            const auto OPEN = scrollOverviews();
-            for (const auto& overview : OPEN) {
+            for (const auto& overview : Hyprdrive::OverviewCloseDecision::overviewsToClose(scrollOverviews(), ACTIVE)) {
                 if (overview)
                     overview->close();
             }
@@ -274,8 +274,11 @@ SDispatchResult onOverviewDispatcher(std::string arg) {
         return OVERVIEW && !OVERVIEW->isClosing();
     });
     if (ACTION == "toggle" && ALL_OPEN) {
-        for (const auto& monitor : MONITORS) {
-            if (const auto overview = scrollOverviewForMonitor(monitor))
+        std::vector<SP<IOverview>> open;
+        for (const auto& monitor : MONITORS)
+            open.emplace_back(scrollOverviewForMonitor(monitor));
+        for (const auto& overview : Hyprdrive::OverviewCloseDecision::overviewsToClose(open, ACTIVE)) {
+            if (overview)
                 overview->close();
         }
         return {};

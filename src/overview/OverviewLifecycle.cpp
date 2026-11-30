@@ -295,6 +295,9 @@ COverview::COverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITOR monitor_) 
 }
 
 void COverview::close() {
+    static bool s_closingAll = false;
+    const bool  CASCADED     = s_closingAll;
+
     // Set at the top, before the dock teardown below, so it doubles as the
     // guard against a second close() -- setClosing(true) further down re-affirms
     // it (idempotent) alongside the state teardown it also owns.
@@ -319,7 +322,6 @@ void COverview::close() {
     // this one's teardown -- whose focus choice is what the user just asked for
     // -- runs last and has the final word. The static guard stops each of them
     // turning round and closing the rest again.
-    static bool s_closingAll = false;
     if (!s_closingAll) {
         s_closingAll      = true;
         const auto OTHERS = scrollOverviews(); // a copy: closing can unregister
@@ -403,6 +405,11 @@ void COverview::close() {
     }
 
     closeOnWindow = getOverviewWindowToShow(closeOnWindow.lock());
+
+    // Closed by another overview's close, which commits the user's pick: this
+    // one keeps only the window that already has the focus (ryoku-hyprdrive#1).
+    if (CASCADED && closeOnWindow != Desktop::focusState()->window())
+        closeOnWindow.reset();
 
     // Y9 + the section 5 checklist: "Click / activate tile: focus + raise that
     // window, close overview." Y9 put minimized windows in the grid on the
@@ -500,7 +507,7 @@ void COverview::close() {
         // left on the previous desktop's window goes (Hyprland's own switch to
         // an empty workspace does the same) and the monitor -- possibly another
         // one, picked from an alternate strip -- becomes the focused one.
-        if (LEFTFORDESKTOP) {
+        if (LEFTFORDESKTOP && !CASCADED) {
             Desktop::focusState()->rawMonitorFocus(pMonitor.lock());
             Desktop::focusState()->rawWindowFocus(nullptr, Desktop::FOCUS_REASON_WORKSPACE_CHANGE);
         }
