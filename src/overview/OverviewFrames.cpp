@@ -3,6 +3,7 @@
 #include "OverviewParts.hpp"
 #include "FramePump.hpp"
 #include "Ripple.hpp"
+#include "ScratchpadRule.hpp"
 
 using namespace OverviewDetail;
 
@@ -653,7 +654,7 @@ PHLWORKSPACE overviewShownSpecialOn(const PHLMONITOR& monitor) {
     if (!monitor)
         return nullptr;
     const auto SPECIAL = monitor->m_activeSpecialWorkspace;
-    if (SPECIAL && SPECIAL->displayName() != "special:minimized") {
+    if (SPECIAL && !Hyprdrive::ScratchpadRule::hidingPlace(SPECIAL->displayName())) {
         s_last[monitor->m_id] = SPECIAL;
         return SPECIAL;
     }

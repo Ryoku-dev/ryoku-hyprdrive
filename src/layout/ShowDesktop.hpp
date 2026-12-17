@@ -14,16 +14,14 @@
 // (ShowDesktopMath::outOf) on a critically damped spring, so a second press at
 // any point turns them round where they are.
 //
-// Only what is DRAWN moves: m_realPosition's value, never its goal (Z19,
-// FlightController.cpp), so no client is configured and no layout is touched.
-// Out of view they are HIDDEN (CWindow::setHidden): not drawn, no input, their
-// clients suspended, while every layout -- dwindle, scrolling, Mosaic -- keeps
-// their tiles, so nothing reflows and they come back to the places they left.
-//
-// They come back on the key again, when a new window opens on that desktop or
-// one of theirs takes the focus (the dock, a notification), and at once when
-// the desktop leaves the screen, before the overview opens (it shows the real
-// windows), and when the plugin unloads.
+// Only what is DRAWN moves during the slide: m_realPosition's value, never its
+// goal (Z19, FlightController.cpp). Once they are off screen they are PARKED on
+// special:desktop (never shown): moved as they are, not floated through the
+// minimize stash, so Mosaic/scrolling places and tiled/floating come back. The
+// workspace is truly empty (frost and the dock see no windows), and leaving
+// the desktop does not bring them back. A second Super+D, a new window on that
+// desktop, focusing one of them, the overview opening, or the plugin unloading
+// restores them with the box and floating flag each had.
 namespace Hyprdrive::ShowDesktop {
     void init();
     void shutdown();

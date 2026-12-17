@@ -23,6 +23,8 @@
 #include "ShowDesktop.hpp"
 #include "MotionClock.hpp"
 #include "ShowDesktopMath.hpp"
+#include "Minimize.hpp"
+#include "ScratchpadRule.hpp"
 #include "Config.hpp"
 #include "DebugPaths.hpp"
 #include "IOverview.hpp"
@@ -31,12 +33,17 @@
 #include "HyprCompat.hpp"
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
+#include <hyprland/src/desktop/state/GlobalWindowController.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/helpers/time/Time.hpp>
+#include <hyprland/src/layout/LayoutManager.hpp>
+#include <hyprland/src/layout/target/Target.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/output/Monitor.hpp>
 #include <hyprland/src/render/Renderer.hpp>
+#include <hyprland/src/state/MonitorState.hpp>
+#include <hyprland/src/state/WorkspaceState.hpp>
 #undef protected
 #undef private
 
@@ -48,25 +55,43 @@ namespace Hyprdrive::ShowDesktop {
         // spill goes out of view with it.
         constexpr double MARGIN = 48;
 
+        // Own park workspace -- not special:minimized. Minimize floats every
+        // window for the dock stash and restore reflows Mosaic/scrolling, so
+        // Super+D came back floating and off its canvas places. special:desktop
+        // is never shown; we only move, and put each window back with the box
+        // and floating flag it had.
+        constexpr const char* PARK_NAME = ScratchpadRule::PARK_NAME;
+        PHLWORKSPACE          g_park;
+
         struct SWin {
             PHLWINDOWREF window;
-            Vector2D     out;            // its way out of view, from its place
-            bool         hidden = false; // hidden by us, so shown again by us
+            Vector2D     out; // its way out of view, from its place
+            bool         parked = false;
+            WORKSPACEID  homeId = WORKSPACE_INVALID;
+            std::string  homeName;
+            std::string  homeAddress;
+            bool         homeSpecial  = false;
+            MONITORID    homeMonitor  = MONITOR_INVALID;
+            CBox         homeBox;     // layout/goal box before park
+            bool         wasFloating  = false;
         };
 
         struct SState {
             PHLWORKSPACEREF   workspace;
             PHLMONITORREF     monitor;
             std::vector<SWin> wins;
-            PHLWINDOWREF      focused;        // the focus when the desktop was shown
-            bool              out     = true; // heading out of view, or back
-            bool              resting = false; // out of view, hidden, nothing to draw
+            PHLWINDOWREF      focused;         // the focus when the desktop was shown
+            bool              out     = true;  // heading out of view, or back
+            bool              resting = false; // parked, nothing to draw
             SSpring           spring;
             Time::steady_tp   last;
         };
 
         std::optional<SState> g_state;
         CHyprSignalListener   g_openHook, g_focusHook, g_desktopHook, g_monitorHook;
+        // True while hideAll is moving windows onto the park. Focus changes
+        // from those moves must not call comeBack mid-park.
+        bool g_parking = false;
 
         // THE TICK (main.cpp, "THE LETTER TICK"): a frame asked for from inside
         // the render pass is absorbed by the one being drawn, so with nothing
@@ -75,8 +100,8 @@ namespace Hyprdrive::ShowDesktop {
         // 1.4 s after the key). An event-loop timer books the next frame
         // instead, every half 60 Hz frame while the windows move, and lapses
         // by itself when they rest.
-        wl_event_source* g_tick   = nullptr;
-        constexpr int    TICK_MS  = 8;
+        wl_event_source* g_tick  = nullptr;
+        constexpr int    TICK_MS = 8;
 
         int tick(void*) {
             if (!g_state || g_state->resting)
@@ -90,8 +115,6 @@ namespace Hyprdrive::ShowDesktop {
             return 0;
         }
 
-        // Armed by what sets the windows moving -- the key, a window opening,
-        // one being picked -- all of it off the render pass.
         void armTick() {
             if (!g_pCompositor)
                 return;
@@ -121,9 +144,6 @@ namespace Hyprdrive::ShowDesktop {
                 g_pHyprRenderer->damageMonitor(MON);
         }
 
-        // Where `e`'s window is drawn at progress `x`: its place (the goal -- a
-        // window still gliding into its tile counts from where it is going)
-        // plus that much of its way out.
         void place(const SWin& e, double x) {
             const auto W = e.window.lock();
             if (!W || !W->mapped() || !W->m_realPosition)
@@ -131,10 +151,6 @@ namespace Hyprdrive::ShowDesktop {
             W->m_realPosition->m_Value = W->m_realPosition->goal() + e.out * x;
         }
 
-        // The focus they had, given back -- unless something else was chosen
-        // meanwhile (a new window, one picked in the dock), and only while that
-        // desktop is on its screen: focusing a window on a desktop you have
-        // just left takes you back to it.
         void giveFocusBack(const SState& s) {
             const auto F   = s.focused.lock();
             const auto WS  = s.workspace.lock();
@@ -145,21 +161,105 @@ namespace Hyprdrive::ShowDesktop {
                 Desktop::focusState()->fullWindowFocus(F, Desktop::FOCUS_REASON_OTHER);
         }
 
-        // Every window exactly in its place and shown: the end of the way back,
-        // or at once when there is nothing to animate (the desktop off screen,
-        // the overview opening, the plugin unloading).
+        PHLWORKSPACE parkWorkspace(const PHLMONITOR& monitor) {
+            if (g_park)
+                return g_park;
+            for (const auto& w : State::workspaceState()->workspaces()) {
+                const auto WS = w.lock();
+                if (WS && WS->displayName() == PARK_NAME) {
+                    g_park = WS;
+                    return g_park;
+                }
+            }
+            if (!monitor)
+                return nullptr;
+            g_park = State::workspaceState()->createSpecial(PARK_NAME, monitor);
+            return g_park;
+        }
+
+        PHLWORKSPACE workspaceByID(WORKSPACEID id) {
+            for (const auto& w : State::workspaceState()->workspaces()) {
+                const auto WS = w.lock();
+                if (WS && Hyprdrive::Compat::id(WS) == id)
+                    return WS;
+            }
+            return nullptr;
+        }
+
+        PHLWORKSPACE recreateHome(const SWin& e) {
+            const auto MON = State::monitorState()->query().id(e.homeMonitor).run();
+            if (!MON)
+                return nullptr;
+            if (e.homeSpecial)
+                return State::workspaceState()->createSpecial(e.homeAddress, MON);
+            if (e.homeId > 0)
+                return State::workspaceState()->createNumbered(Workspace::SWorkspaceNumberedID{sc<uint32_t>(e.homeId)}, MON, e.homeName);
+            return State::workspaceState()->createNamed(e.homeAddress, MON, e.homeName);
+        }
+
+        // Move home first; geometry is applied in a second pass after every
+        // parked window is back, so the layout does not reflow one arrival into
+        // the gaps of the ones still on special:desktop.
+        void moveHome(SWin& e) {
+            const auto W = e.window.lock();
+            if (!W || !e.parked)
+                return;
+            auto HOME = workspaceByID(e.homeId);
+            if (!HOME)
+                HOME = recreateHome(e);
+            if (!HOME)
+                return;
+            Desktop::globalWindowController()->moveWindowToWorkspace(W, HOME);
+            e.parked = false;
+        }
+
+        void applyHome(SWin& e) {
+            const auto W = e.window.lock();
+            if (!W || !W->mapped())
+                return;
+            if (const auto TARGET = W->layoutTarget()) {
+                if (TARGET->floating() != e.wasFloating && TARGET->space())
+                    g_layoutManager->changeFloatingMode(TARGET);
+                if (!e.homeBox.empty()) {
+                    if (e.wasFloating)
+                        TARGET->rememberFloatingSize(e.homeBox.size());
+                    // Mosaic (and own-size) keeps geometry on the target even
+                    // when not floating; scrolling/dwindle may retile after.
+                    TARGET->setPositionGlobal(e.homeBox);
+                    TARGET->warpPositionSize();
+                }
+            }
+            if (W->m_realPosition)
+                W->m_realPosition->m_Value = W->m_realPosition->goal();
+            if (W->m_realSize)
+                W->m_realSize->m_Value = W->m_realSize->goal();
+        }
+
+        // A parked window focused from the dock or a notification makes
+        // Hyprland open special:desktop to show it: closed once they are home.
+        void closePark() {
+            for (const auto& MON : State::monitorState()->monitors())
+                if (MON && MON->m_activeSpecialWorkspace && MON->m_activeSpecialWorkspace->displayName() == PARK_NAME)
+                    MON->setSpecialWorkspace(PHLWORKSPACE{});
+        }
+
+        void unparkAll(std::vector<SWin>& wins) {
+            for (auto& E : wins)
+                if (E.parked)
+                    moveHome(E);
+            for (auto& E : wins)
+                applyHome(E);
+            closePark();
+        }
+
         void finish(const char* why) {
             if (!g_state)
                 return;
             SState s = std::move(*g_state);
             g_state.reset();
+            unparkAll(s.wins);
             for (const auto& E : s.wins) {
-                const auto W = E.window.lock();
-                if (!W)
-                    continue;
-                if (E.hidden)
-                    W->setHidden(false);
-                if (W->m_realPosition)
+                if (const auto W = E.window.lock(); W && W->m_realPosition)
                     W->m_realPosition->m_Value = W->m_realPosition->goal();
             }
             giveFocusBack(s);
@@ -168,44 +268,84 @@ namespace Hyprdrive::ShowDesktop {
             trace(std::format("back in place ({})", why));
         }
 
-        // Out of view: hidden, so not drawn and not hit, their clients idle.
-        // The keyboard lets go of whichever had it (setHidden only drops a copy
-        // of the focus), and the pointer, over the desktop now, is re-aimed.
         void hideAll() {
-            auto& S = *g_state;
-            const auto FOCUSED = Desktop::focusState()->window();
+            auto& S    = *g_state;
+            const auto PARK = parkWorkspace(S.monitor.lock());
+            if (!PARK) {
+                trace("park workspace missing");
+                return;
+            }
+            g_parking = true;
             for (auto& E : S.wins) {
                 const auto W = E.window.lock();
-                if (!W || E.hidden || !W->mapped())
+                if (!W || E.parked || !W->mapped())
                     continue;
-                W->setHidden(true);
-                E.hidden = true;
+                // Dock-minimized first: otherwise we would move a stash window
+                // and Minimize would still believe it owned it.
+                if (Minimize::isMinimized(W))
+                    Minimize::restore(W);
+                // home* recorded in begin(); only refresh if still empty.
+                if (E.homeId == WORKSPACE_INVALID) {
+                    if (const auto WS = W->m_workspace) {
+                        E.homeId      = Hyprdrive::Compat::id(WS);
+                        E.homeName    = WS->displayName();
+                        E.homeAddress = WS->addressableName();
+                        E.homeSpecial = Hyprdrive::Compat::isSpecial(WS);
+                        E.homeMonitor = WS->m_monitor ? WS->m_monitor->m_id : MONITOR_INVALID;
+                    }
+                }
+                // Drawn position back to the goal so the move does not carry
+                // the slide's off-screen box into the park.
+                if (W->m_realPosition)
+                    W->m_realPosition->m_Value = W->m_realPosition->goal();
+                if (W->m_realSize)
+                    W->m_realSize->m_Value = W->m_realSize->goal();
+                Desktop::globalWindowController()->moveWindowToWorkspace(W, PARK);
+                E.parked = true;
             }
-            if (FOCUSED && ours(FOCUSED))
+            // Never leave special:desktop open on the monitor.
+            if (const auto MON = S.monitor.lock(); MON && MON->m_activeSpecialWorkspace == PARK)
+                MON->setSpecialWorkspace(PHLWORKSPACE{});
+            g_parking = false;
+            if (const auto F = Desktop::focusState()->window(); !F || ours(F))
                 Desktop::focusState()->fullWindowFocus(nullptr, Desktop::FOCUS_REASON_OTHER);
             g_pInputManager->simulateMouseMovement();
             S.resting = true;
-            trace(std::format("out of view: {} windows hidden", S.wins.size()));
+            trace(std::format("out of view: {} windows parked on {}", S.wins.size(), PARK_NAME));
         }
 
-        // Turned round toward their places, from wherever they are: shown again
-        // there (still out of view), and the focus back at once, so typing
-        // reaches it while it slides in.
-        void comeBack(const char* why) {
+        // The window picked from the dock or a notification while parked:
+        // Hyprland focused it on the park, so show its own desktop and focus
+        // it there, as it would have been without show desktop.
+        void focusChosen(const PHLWINDOW& w) {
+            const auto WS  = w->m_workspace;
+            const auto MON = WS ? WS->m_monitor.lock() : nullptr;
+            if (!MON || !w->mapped())
+                return;
+            if (MON->m_activeWorkspace != WS)
+                MON->changeWorkspace(WS, false, true, true);
+            Desktop::focusState()->fullWindowFocus(w, Desktop::FOCUS_REASON_OTHER);
+        }
+
+        void comeBack(const char* why, PHLWINDOW chosen = nullptr) {
             if (!g_state || !g_state->out)
                 return;
-            auto& S   = *g_state;
-            S.out     = false;
-            S.resting = false;
-            for (auto& E : S.wins) {
-                place(E, S.spring.x);
-                if (E.hidden) {
-                    if (const auto W = E.window.lock())
-                        W->setHidden(false);
-                    E.hidden = false;
-                }
-            }
-            giveFocusBack(S);
+            auto& S     = *g_state;
+            S.out       = false;
+            S.resting   = false;
+            bool parked = std::ranges::any_of(S.wins, [](const SWin& e) { return e.parked; });
+            g_parking   = true;
+            if (parked)
+                unparkAll(S.wins);
+            g_parking = false;
+            if (parked)
+                S.spring.snap(1.0);
+            for (const auto& E : S.wins)
+                place(E, parked ? 1.0 : S.spring.x);
+            if (chosen && parked)
+                focusChosen(chosen);
+            else
+                giveFocusBack(S);
             S.last = Time::steadyNow();
             damage();
             armTick();
@@ -223,13 +363,29 @@ namespace Hyprdrive::ShowDesktop {
                 // (a group's other tabs) is not on view to begin with.
                 if (!W || !W->mapped() || W->isHidden() || Hyprdrive::Compat::pinned(W) || W->m_workspace != WS || !W->m_realPosition)
                     continue;
-                // Its whole drawn box (border, decorations), at its place.
                 const CBox     B     = W->getFullWindowBoundingBox();
                 const Vector2D SHIFT = W->m_realPosition->goal() - W->m_realPosition->value();
                 const SVec     D     = outOf({B.x + SHIFT.x, B.y + SHIFT.y, B.w, B.h}, SCREEN, MARGIN);
                 SWin e;
                 e.window = W;
                 e.out    = Vector2D{D.x, D.y};
+                // Record place NOW, before the slide, so park/restore does not
+                // depend on layout state after every neighbour has left.
+                if (const auto TARGET = W->layoutTarget()) {
+                    e.wasFloating = TARGET->floating();
+                    e.homeBox     = TARGET->position();
+                } else {
+                    e.wasFloating = W->isFloating();
+                    if (W->m_realPosition && W->m_realSize)
+                        e.homeBox = CBox{W->m_realPosition->goal(), W->m_realSize->goal()};
+                }
+                if (const auto HOME = W->m_workspace) {
+                    e.homeId      = Hyprdrive::Compat::id(HOME);
+                    e.homeName    = HOME->displayName();
+                    e.homeAddress = HOME->addressableName();
+                    e.homeSpecial = Hyprdrive::Compat::isSpecial(HOME);
+                    e.homeMonitor = HOME->m_monitor ? HOME->m_monitor->m_id : MONITOR_INVALID;
+                }
                 s.wins.push_back(e);
             }
             if (s.wins.empty())
@@ -244,10 +400,6 @@ namespace Hyprdrive::ShowDesktop {
             trace(std::format("showing the desktop of {}: {} windows", WS->displayName(), g_state->wins.size()));
         }
 
-        // Focus that is somebody's choice brings the windows back; focus that
-        // merely follows the pointer, or falls somewhere because a window left
-        // or a desktop changed, does not (a window sliding out under a still
-        // pointer must not call them all back).
         bool deliberate(Desktop::eFocusReason r) {
             switch (r) {
                 case Desktop::FOCUS_REASON_UNKNOWN:
@@ -267,24 +419,34 @@ namespace Hyprdrive::ShowDesktop {
 
     void init() {
         g_openHook = Event::bus()->m_events.window.openLate.listen([](PHLWINDOW w) {
-            // A window opening on the shown desktop: the others come back to
-            // meet it (it opens as any window does).
+            if (g_parking)
+                return;
             if (g_state && g_state->out && w && w->m_workspace == g_state->workspace.lock() && !ours(w))
                 comeBack("a window opened");
         });
         g_focusHook = Event::bus()->m_events.window.active.listen([](PHLWINDOW w, Desktop::eFocusReason reason) {
-            // One of them chosen -- in the dock, by a notification, a keybind,
-            // a click while it slides -- brings them all back.
+            if (g_parking)
+                return;
             if (g_state && g_state->out && w && ours(w) && deliberate(reason))
-                comeBack("one of them was focused");
+                comeBack("one of them was focused", w);
         });
         g_desktopHook = Event::bus()->m_events.workspace.active.listen([](PHLWORKSPACE) {
+            // Leaving the shown desktop must not restore: parked windows stay
+            // on special:desktop until Super+D, a new window, a deliberate focus,
+            // the overview, or unload. Mid-slide out: park now. Mid-slide in:
+            // finish them in place.
             if (!g_state)
                 return;
             const auto WS  = g_state->workspace.lock();
             const auto MON = g_state->monitor.lock();
-            if (!WS || !MON || MON->m_activeWorkspace != WS)
+            if (WS && MON && MON->m_activeWorkspace == WS)
+                return;
+            if (g_state->out) {
+                if (!g_state->resting)
+                    hideAll();
+            } else {
                 finish("the desktop left the screen");
+            }
         });
         g_monitorHook = Event::bus()->m_events.monitor.removed.listen([](PHLMONITOR mon) {
             if (g_state && g_state->monitor.lock() == mon)
@@ -297,9 +459,8 @@ namespace Hyprdrive::ShowDesktop {
         g_focusHook.reset();
         g_desktopHook.reset();
         g_monitorHook.reset();
-        // Never leave a window hidden behind a plugin that is gone, nor a timer
-        // that would call into it.
         finish("unloading");
+        g_park.reset();
         if (g_tick) {
             wl_event_source_remove(g_tick);
             g_tick = nullptr;
@@ -312,12 +473,8 @@ namespace Hyprdrive::ShowDesktop {
         const auto MON = Desktop::focusState()->monitor();
         if (!MON)
             return {};
-        // In the overview the windows are its tiles: the key has nothing to do
-        // there, and hiding them would take the tiles with them.
         if (!::scrollOverviews().empty())
             return {};
-        // Shown on another screen or desktop: that one back at once, so this
-        // press is about the desktop in front of you.
         if (g_state && (g_state->monitor.lock() != MON || g_state->workspace.lock() != MON->m_activeWorkspace))
             finish("the key was pressed on another desktop");
         const bool OUT = arg == "on" ? true : arg == "off" ? false : !(g_state && g_state->out);
@@ -328,7 +485,6 @@ namespace Hyprdrive::ShowDesktop {
         if (!g_state)
             begin(MON);
         else if (!g_state->out) {
-            // Turned round again on the way back: out from where they are.
             g_state->out  = true;
             g_state->last = Time::steadyNow();
             damage();
@@ -344,7 +500,12 @@ namespace Hyprdrive::ShowDesktop {
         auto&      S  = *g_state;
         const auto WS = S.workspace.lock();
         if (!WS || monitor->m_activeWorkspace != WS) {
-            finish("the desktop left the screen");
+            if (S.out) {
+                if (!S.resting)
+                    hideAll();
+            } else {
+                finish("the desktop left the screen");
+            }
             return;
         }
         if (S.resting)
@@ -352,11 +513,9 @@ namespace Hyprdrive::ShowDesktop {
 
         const double TARGET = S.out ? 1.0 : 0.0;
         const auto   NOW    = Time::steadyNow();
-        // A stalled frame does not throw the windows: at most 50 ms a step.
-        const double DT    = std::min(0.05, Hyprdrive::Motion::secondsBetween<double>(NOW, S.last));
-        S.last             = NOW;
-        // The animation clock's step; a snapping clock puts it on its target.
-        const double ADT   = Hyprdrive::Motion::Clock::animDt(DT);
+        const double DT     = std::min(0.05, Hyprdrive::Motion::secondsBetween<double>(NOW, S.last));
+        S.last              = NOW;
+        const double ADT    = Hyprdrive::Motion::Clock::animDt(DT);
         if (Hyprdrive::Motion::isSnapDt(ADT))
             S.spring.snap(TARGET);
         else
@@ -365,15 +524,18 @@ namespace Hyprdrive::ShowDesktop {
             S.spring.snap(TARGET);
 
         for (const auto& E : S.wins)
-            if (!E.hidden)
+            if (!E.parked)
                 place(E, S.spring.x);
         g_pHyprRenderer->damageMonitor(monitor);
 
-        if (S.spring.x == TARGET && S.spring.v == 0) {
-            if (S.out)
+        if (S.out) {
+            // Park once off-screen; do not wait for the spring's asymptotic settle.
+            if (S.spring.x >= 0.94 || S.spring.settled(TARGET)) {
+                S.spring.snap(1.0);
                 hideAll();
-            else
-                finish("arrived");
+            }
+        } else if (S.spring.x == TARGET && S.spring.v == 0) {
+            finish("arrived");
         }
     }
 

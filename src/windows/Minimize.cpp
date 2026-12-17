@@ -1,5 +1,6 @@
 #include "Minimize.hpp"
 #include "ConfigureHold.hpp"
+#include "ScratchpadRule.hpp"
 #include <optional>
 
 #include <algorithm>
@@ -41,7 +42,7 @@ std::vector<SEntry> g_entries;
 // this strong ref is what keeps the stash alive while it is empty.
 PHLWORKSPACE g_stash;
 
-constexpr const char* STASH_NAME = "special:minimized";
+constexpr const char* STASH_NAME = ScratchpadRule::STASH_NAME;
 
 // A special workspace that is never shown keeps its windows MAPPED, which is
 // the whole reason the spec picks one: an unmapped window cannot be previewed

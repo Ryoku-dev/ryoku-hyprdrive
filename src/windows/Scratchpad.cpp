@@ -3,6 +3,7 @@
 #include "AppSearch.hpp"
 #include "BuiltinIcons.hpp"
 #include "Minimize.hpp"
+#include "ScratchpadRule.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -27,7 +28,7 @@
 namespace Hyprdrive::Scratchpad {
 
 bool isScratchpad(const PHLWORKSPACE& workspace) {
-    return workspace && Hyprdrive::Compat::isSpecial(workspace) && !Minimize::isStash(workspace);
+    return workspace && Hyprdrive::Compat::isSpecial(workspace) && !ScratchpadRule::hidingPlace(workspace->displayName());
 }
 
 std::vector<PHLWORKSPACE> workspaces() {
