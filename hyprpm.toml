@@ -1,6 +1,6 @@
 # The build recipe `ryoku-hub desktop plugins rebuild` runs, in the format hyprpm
-# reads. Ryoku builds this repository's ryoku branch, which tracks the Hyprland
-# Ryoku ships, so it carries no commit pins. The look bridge (look/) is built by
+# reads. Ryoku builds this repository's unstable-dev branch (testing) or main
+# (stable), which track the Hyprland Ryoku ships, so it carries no commit pins. The look bridge (look/) is built by
 # the package (`make look`), not here: the plugin finds it on PATH.
 
 [repository]

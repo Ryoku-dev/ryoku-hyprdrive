@@ -7,8 +7,9 @@ Omarchy, with its dock, its folder stacks and its Omarchy integration taken
 out: Ryoku has its own dock, launcher and theme, and Hyprdrive now wears them.
 
 This repository is the plugin. [Ryoku](https://github.com/Ryoku-dev/ryoku)
-packages it as `ryoku-hyprdrive` from this repository's `ryoku` branch, and
-its Settings rebuild it from there when Hyprland moves; the Ryoku side (the
+packages it as `ryoku-hyprdrive` from this repository's `unstable-dev`
+branch for its testing track and `main` for stable, and its Settings rebuild
+it from the same branch when Hyprland moves; the Ryoku side (the
 switch, the settings page, the `user.lua` block) lives in Ryoku.
 
 It is off until you turn it on in Ryoku Settings > Windows > Hyprdrive
