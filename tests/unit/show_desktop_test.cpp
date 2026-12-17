@@ -142,6 +142,18 @@ int main() {
         expect(std::abs(a.x - b.x) < 1e-9 && std::abs(a.v - b.v) < 1e-6, "one 50 ms step == fifty 1 ms steps");
     }
 
+    // Whose desktop it is. With every window parked the desktop is empty, so
+    // Hyprland destroys it once you leave and makes a new one with the same id
+    // when you come back: that one is still the shown desktop.
+    {
+        expect(onShownDesktop(true, true, 1, 1), "the desktop it began on");
+        expect(!onShownDesktop(true, false, 1, 2), "another desktop is not it");
+        expect(onShownDesktop(false, false, 1, 1), "desktop 1 made again after it emptied is still it");
+        expect(!onShownDesktop(false, false, 1, 2), "a destroyed desktop is not desktop 2");
+        expect(!onShownDesktop(false, false, -1, -1), "no id recorded matches nothing");
+        expect(!onShownDesktop(true, false, 1, 1), "while it lives only the workspace itself counts");
+    }
+
     std::printf("show_desktop_test: %d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
 }

@@ -67,6 +67,14 @@ namespace Hyprdrive::ShowDesktopMath {
         }
     };
 
+    // Is the active desktop the one being shown? While the recorded workspace
+    // lives, only it. With every window parked it is empty, so Hyprland
+    // destroys it once you leave and makes a new one with the same id when you
+    // come back: that one is it again (numbered desktops, ids above 0).
+    constexpr bool onShownDesktop(bool recordedAlive, bool recordedIsActive, long long recordedId, long long activeId) {
+        return recordedAlive ? recordedIsActive : recordedId > 0 && recordedId == activeId;
+    }
+
     // The frequencies: an exit 25% quicker than the return (Apple's rule, as
     // everywhere in Hyprdrive's motion: exits accelerate away, entrances
     // settle). 95% of the way in ~240 ms out, ~300 ms back.

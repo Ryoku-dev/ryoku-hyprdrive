@@ -78,6 +78,7 @@ namespace Hyprdrive::ShowDesktop {
 
         struct SState {
             PHLWORKSPACEREF   workspace;
+            WORKSPACEID       workspaceId = WORKSPACE_INVALID;
             PHLMONITORREF     monitor;
             std::vector<SWin> wins;
             PHLWINDOWREF      focused;         // the focus when the desktop was shown
@@ -137,6 +138,20 @@ namespace Hyprdrive::ShowDesktop {
             if (!g_state || !w)
                 return false;
             return std::ranges::any_of(g_state->wins, [&](const SWin& e) { return e.window.lock() == w; });
+        }
+
+        // The shown desktop, taken up again when Hyprland remade it under the
+        // same id (onShownDesktop): otherwise the key, or a new window there,
+        // no longer counts as on it and the parked windows never come back.
+        PHLWORKSPACE shownDesktop(SState& s) {
+            const auto WS     = s.workspace.lock();
+            const auto MON    = s.monitor.lock();
+            const auto ACTIVE = MON ? MON->m_activeWorkspace : PHLWORKSPACE{};
+            if (!WS && ACTIVE && onShownDesktop(false, false, s.workspaceId, Hyprdrive::Compat::id(ACTIVE))) {
+                s.workspace = ACTIVE;
+                return ACTIVE;
+            }
+            return WS;
         }
 
         void damage() {
@@ -390,8 +405,9 @@ namespace Hyprdrive::ShowDesktop {
             }
             if (s.wins.empty())
                 return; // nothing between you and the desktop already
-            s.workspace = WS;
-            s.monitor   = mon;
+            s.workspace   = WS;
+            s.workspaceId = Hyprdrive::Compat::id(WS);
+            s.monitor     = mon;
             s.focused   = Desktop::focusState()->window();
             s.last      = Time::steadyNow();
             g_state     = std::move(s);
@@ -421,7 +437,7 @@ namespace Hyprdrive::ShowDesktop {
         g_openHook = Event::bus()->m_events.window.openLate.listen([](PHLWINDOW w) {
             if (g_parking)
                 return;
-            if (g_state && g_state->out && w && w->m_workspace == g_state->workspace.lock() && !ours(w))
+            if (g_state && g_state->out && w && w->m_workspace == shownDesktop(*g_state) && !ours(w))
                 comeBack("a window opened");
         });
         g_focusHook = Event::bus()->m_events.window.active.listen([](PHLWINDOW w, Desktop::eFocusReason reason) {
@@ -437,7 +453,7 @@ namespace Hyprdrive::ShowDesktop {
             // finish them in place.
             if (!g_state)
                 return;
-            const auto WS  = g_state->workspace.lock();
+            const auto WS  = shownDesktop(*g_state);
             const auto MON = g_state->monitor.lock();
             if (WS && MON && MON->m_activeWorkspace == WS)
                 return;
@@ -475,7 +491,7 @@ namespace Hyprdrive::ShowDesktop {
             return {};
         if (!::scrollOverviews().empty())
             return {};
-        if (g_state && (g_state->monitor.lock() != MON || g_state->workspace.lock() != MON->m_activeWorkspace))
+        if (g_state && (g_state->monitor.lock() != MON || shownDesktop(*g_state) != MON->m_activeWorkspace))
             finish("the key was pressed on another desktop");
         const bool OUT = arg == "on" ? true : arg == "off" ? false : !(g_state && g_state->out);
         if (!OUT) {
@@ -498,7 +514,7 @@ namespace Hyprdrive::ShowDesktop {
         if (!g_state || !monitor || g_state->monitor.lock() != monitor)
             return;
         auto&      S  = *g_state;
-        const auto WS = S.workspace.lock();
+        const auto WS = shownDesktop(S);
         if (!WS || monitor->m_activeWorkspace != WS) {
             if (S.out) {
                 if (!S.resting)
