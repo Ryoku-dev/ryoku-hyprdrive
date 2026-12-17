@@ -98,8 +98,8 @@ def parse(path):
     for kind, tail, desc, rest in calls:
         section, _, name = tail.rpartition(":")
         default, opts = _split_default(rest)
-        lo = re.search(r"\.min\s*=\s*([-\w.]+)", opts)
-        hi = re.search(r"\.max\s*=\s*([-\w.]+)", opts)
+        lo = re.search(r"\.min\s*=\s*(?:\w+\()?([-\w.]+)", opts)
+        hi = re.search(r"\.max\s*=\s*(?:\w+\()?([-\w.]+)", opts)
         t = TYPE.get(kind, kind)
         out.append(Key(section=section, name=name, type=t,
                        default=pretty_default(default, t), raw_default=default.strip(),

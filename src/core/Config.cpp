@@ -1,6 +1,9 @@
 #include "ConfigParts.hpp"
 #include "MotionClock.hpp"
+#include "FloatBoundRule.hpp"
 using namespace ConfigDetail;
+using Hyprdrive::FloatBound::floatMax;
+using Hyprdrive::FloatBound::floatMin;
 
 namespace ConfigDetail {
 
@@ -71,7 +74,7 @@ static void registerConfigValuesFor() {
     // which is why max is 0.9: at K = 1 the derivative touches zero and the
     // cards stall dead under a moving finger.
     addKey(makeShared<CFloatValue>(KEY("gesture_detent"), "magnetic detent strength on the 3-finger workspace drag; 0 = linear", 0.35F,
-                                   SFloatValueOptions{.min = 0.F, .max = 0.9F}));
+                                   SFloatValueOptions{.min = 0.F, .max = floatMax(0.9F)}));
     addKey(makeShared<CIntValue>(KEY("gesture_detent_label"), "show the workspace name pill on the card the workspace drag is settling on", 1,
                                  SIntValueOptions{.min = 0, .max = 1}));
     // Fired once per boundary crossed, through CProcess::runAsync -- never a
@@ -84,7 +87,7 @@ static void registerConfigValuesFor() {
     addKey(makeShared<CStringValue>(KEY("glyph_font"),
                                     "font for menu/search glyphs: auto (an installed Nerd/Symbols font that covers them), builtin (hyprdrive's own drawn icons), or a family name",
                                     Hyprlang::STRING{"auto"}));
-    addKey(makeShared<CFloatValue>(KEY("scale"), "overview scale", 0.82F, SFloatValueOptions{.min = 0.1F, .max = 0.9F}));
+    addKey(makeShared<CFloatValue>(KEY("scale"), "overview scale", 0.82F, SFloatValueOptions{.min = floatMin(0.1F), .max = floatMax(0.9F)}));
     // GLOBAL ANIMATION SPEED. 1 = shipped timings, higher = slower, and it
     // reaches EVERYTHING through animElapsedMs: the overview's open/close, the
     // overview, the strip, the search and Mosaic. For watching a frame at a
@@ -100,9 +103,9 @@ static void registerConfigValuesFor() {
     // The defaults are the house motion rule: an entrance decelerates, an exit
     // accelerates and is ~25% shorter, and neither overshoots.
     addKey(makeShared<CFloatValue>(KEY("open_speed"), "overview open duration, tenths of a second", 2.6F,
-                                   SFloatValueOptions{.min = 0.1F, .max = 20.F}));
+                                   SFloatValueOptions{.min = floatMin(0.1F), .max = 20.F}));
     addKey(makeShared<CFloatValue>(KEY("close_speed"), "overview close duration, tenths of a second", 1.9F,
-                                   SFloatValueOptions{.min = 0.1F, .max = 20.F}));
+                                   SFloatValueOptions{.min = floatMin(0.1F), .max = 20.F}));
     addKey(makeShared<CIntValue>(KEY("workspace_gap"), "gap between overview workspaces", 40, SIntValueOptions{.min = 0}));
     addKey(makeShared<CStringValue>(KEY("layout"), "overview layout", Hyprlang::STRING{"vertical"}));
     // The overview search's dictionary and translator (user, 2026-09-22). OFF by
@@ -211,7 +214,7 @@ static void registerConfigValuesFor() {
                                  SIntValueOptions{.min = 0}));
     addKey(makeShared<CFloatValue>(KEY("drag_mini_scale"),
                                    "size of the drag proxy while it hovers another workspace, as a fraction of its tile size", 0.45F,
-                                   SFloatValueOptions{.min = 0.05F, .max = 1.F}));
+                                   SFloatValueOptions{.min = floatMin(0.05F), .max = 1.F}));
     addKey(makeShared<CIntValue>(KEY("drag_mini_ms"), "ms for the drag proxy to shrink to, or grow back from, mini scale", 150,
                                  SIntValueOptions{.min = 0}));
     addKey(makeShared<CIntValue>(KEY("drag_recentre_ms"),

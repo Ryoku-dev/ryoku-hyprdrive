@@ -101,6 +101,7 @@ run demangle_test tests/unit/demangle_test.cpp
 run overview_gesture_decision_test tests/unit/overview_gesture_decision_test.cpp
 run overview_close_decision_test tests/unit/overview_close_decision_test.cpp
 run hot_corner_test tests/unit/hot_corner_test.cpp
+run float_bound_rule_test tests/unit/float_bound_rule_test.cpp
 run desktop_switch_test tests/unit/desktop_switch_test.cpp
 run row_test tests/unit/row_test.cpp
 run desktop_plan_test tests/unit/desktop_plan_test.cpp
