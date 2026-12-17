@@ -486,8 +486,16 @@ void COverview::updateBackdropBlurCache(PHLMONITOR monitor, int wallpaperMode, c
             monitor->m_blurFBDirty = true;
     });
 
-    auto       blurDamage = fullDamage;
-    const auto BLURREDFB  = g_pHyprRenderer->blurFramebuffer(g_pHyprRenderer->context(), frost.backdropFB, 1.F, blurDamage);
+    // The blur leaves its own work buffer bound. Without the frame's buffer
+    // bound back around it (as Hyprland's blurMainFramebuffer does), the next
+    // temp bind restores the work buffer, the rest of the frame is drawn there,
+    // and Live blur shows every rebuilt frame black.
+    auto                     blurDamage = fullDamage;
+    SP<Render::IFramebuffer> BLURREDFB;
+    {
+        auto keepFrame = g_pHyprRenderer->bindTempFB(g_pHyprRenderer->context(), g_pHyprRenderer->context().m_data.currentFB);
+        BLURREDFB      = g_pHyprRenderer->blurFramebuffer(g_pHyprRenderer->context(), frost.backdropFB, 1.F, blurDamage);
+    }
     const auto BLURREDTEX = BLURREDFB ? BLURREDFB->getTexture() : nullptr;
     if (!BLURREDTEX || !BLURREDTEX->m_size.x || !BLURREDTEX->m_size.y)
         return;

@@ -153,4 +153,15 @@ else
     echo "host_tests: motion_clock_reads OK -- ${#MOTION_CLOCK_FILES[@]} files, no raw duration read"
 fi
 
+# Hyprland's blurFramebuffer leaves its own work buffer bound. A call without
+# a bindTempFB of the frame's buffer right above it sends the rest of the
+# frame into that buffer: Live blur drew every rebuilt frame black (#4).
+if raw=$(awk '/->blurFramebuffer\(/ && prev !~ /bindTempFB\(/ { print FILENAME ":" FNR ": " $0 } { prev = $0 }' src/*/*.cpp src/*/*/*.cpp 2>/dev/null) && [ -n "$raw" ]; then
+    echo "host_tests: blur_binding FAILED -- blurFramebuffer called outside a bindTempFB of its own:" >&2
+    echo "$raw" >&2
+    fail=1
+else
+    echo "host_tests: blur_binding OK -- every blurFramebuffer call keeps the frame's buffer bound"
+fi
+
 exit $fail
